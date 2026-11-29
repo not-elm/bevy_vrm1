@@ -1,4 +1,4 @@
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -168,10 +168,12 @@ impl LimitShape {
                 let horizontal_squared = horizontal.length_squared();
                 // Use the lateral component near either pole, where y can
                 // round to ±1 even though the direction is off-axis.
-                let inside = if cos >= 0.0 {
+                let inside = if cos > FRAC_1_SQRT_2 {
                     direction.y >= 0.0 && horizontal_squared <= sin * sin
-                } else {
+                } else if cos < -FRAC_1_SQRT_2 {
                     direction.y >= 0.0 || horizontal_squared >= sin * sin
+                } else {
+                    direction.y >= cos
                 };
                 if inside {
                     return direction;
@@ -315,6 +317,12 @@ mod tests {
         .in_world(Quat::IDENTITY, Vec3::Y);
         let near_y = Vec3::new(0.0001, 1.0, 0.0).normalize();
         assert_dir(limit.constrain(near_y), Vec3::Y);
+        let hemisphere = SpringBoneLimit::Cone(AngleLimit {
+            angle: FRAC_PI_2,
+            rotation: None,
+        })
+        .in_world(Quat::IDENTITY, Vec3::Y);
+        assert_dir(hemisphere.constrain(Vec3::new(1.0, -0.0001, 0.0)), Vec3::X);
         for target in [near_y, -near_y] {
             let rotation = rotation_arc(Vec3::Y, target, || Vec3::X);
             assert_dir(rotation * Vec3::Y, target);

@@ -78,6 +78,7 @@ impl Plugin for VrmGltfPlugin {
             .register_type::<crate::vrm::spring_bone::SpringJointProps>()
             .register_type::<crate::vrm::spring_bone::SpringJointState>()
             .register_type::<ColliderShape>()
+            .register_type::<crate::prelude::SpringBoneLimit>()
             .register_type::<VrmExpressionWeights>()
             .register_type::<EffectiveExpressionWeights>()
             .register_type::<ExpressionMorphBinds>()

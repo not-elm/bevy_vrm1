@@ -1,5 +1,6 @@
 use crate::system_set::VrmSystemSets;
-use crate::vrm::gltf::extensions::vrmc_spring_bone::ColliderShape;
+use crate::vrm::gltf::extensions::vrmc_spring_bone::{ColliderShape, SpringBoneLimit};
+use crate::vrm::spring_bone::limit::{WorldSpringLimit, rotation_arc};
 use crate::vrm::spring_bone::{SpringJointProps, SpringJointState, SpringRoot};
 use bevy::app::App;
 use bevy::math::{Mat4, Vec3};
@@ -24,7 +25,12 @@ impl Plugin for SpringBoneUpdatePlugin {
 
 fn update_spring_bones(
     mut transforms: Query<(&mut Transform, &mut GlobalTransform)>,
-    mut joints: Query<(&ChildOf, &mut SpringJointState, &SpringJointProps)>,
+    mut joints: Query<(
+        &ChildOf,
+        &mut SpringJointState,
+        &SpringJointProps,
+        Option<&SpringBoneLimit>,
+    )>,
     spring_roots: Query<&SpringRoot>,
     time: Res<Time>,
 ) {
@@ -36,7 +42,7 @@ fn update_spring_bones(
             .map(|(_, gtf)| gtf)
             .copied();
         for (index, joint) in spring_root.joints.iter().copied().enumerate() {
-            let Ok((child_of, mut state, props)) = joints.get_mut(joint) else {
+            let Ok((child_of, mut state, props, limit)) = joints.get_mut(joint) else {
                 continue;
             };
             if state.is_added()
@@ -52,24 +58,31 @@ fn update_spring_bones(
                 .map(|(_, gtf)| *gtf)
                 .unwrap_or_default();
             let parent_global_rotation = parent_gtf.to_scale_rotation_translation().1;
-            let Ok(head_global_pos) = transforms.get(joint).map(|(_, gtf)| gtf.translation())
-            else {
+            let Ok((tf, gtf)) = transforms.get(joint) else {
                 continue;
+            };
+            let head_global_pos = if limit.is_some() {
+                // An earlier joint in this chain may have just moved the parent.
+                parent_gtf.transform_point(tf.translation)
+            } else {
+                gtf.translation()
             };
 
             let current_tail = center_local_to_global(state.current_tail, &center_gtf);
             let prev_tail = center_local_to_global(state.prev_tail, &center_gtf);
             let inertia = (current_tail - prev_tail) * (1. - props.drag_force);
-            let stiffness = delta_time
-                * (parent_global_rotation
-                    * state.initial_local_rotation
-                    * state.bone_axis
-                    * props.stiffness);
+            let rest_rotation = parent_global_rotation * state.initial_local_rotation;
+            let stiffness = delta_time * (rest_rotation * state.bone_axis * props.stiffness);
             let external = delta_time * props.gravity_dir * props.gravity_power;
 
             let next_tail = current_tail + inertia + stiffness + external;
-            let mut next_tail =
-                head_global_pos + (next_tail - head_global_pos).normalize() * state.bone_length;
+            let limit = limit.map(|limit| limit.in_world(rest_rotation, state.bone_axis));
+            let direction = next_tail - head_global_pos;
+            let direction = match &limit {
+                Some(limit) => limit.constrain(direction),
+                None => direction.normalize(),
+            };
+            let mut next_tail = head_global_pos + direction * state.bone_length;
 
             apply_collision(
                 &mut next_tail,
@@ -77,20 +90,37 @@ fn update_spring_bones(
                 props.hit_radius,
                 head_global_pos,
                 state.bone_length,
+                limit.as_ref(),
                 &transforms,
             );
 
             state.prev_tail = state.current_tail;
             state.current_tail = global_to_center_local(next_tail, &center_gtf);
 
-            let initial_global_matrix = parent_gtf.to_matrix() * state.initial_local_matrix;
-
             let Ok((mut tf, mut gtf)) = transforms.get_mut(joint) else {
                 continue;
             };
 
-            let delta_rotation =
-                tail_rotation_or_identity(state.bone_axis, initial_global_matrix, next_tail);
+            let delta_rotation = if limit.is_some() {
+                // Map the constrained direction into the live head's rest
+                // rotation frame. The head scale acts on the bone axis before
+                // the rotation, so remove the parent scale from the target only.
+                let from = tf.scale * state.bone_axis;
+                let to = state.initial_local_rotation.conjugate()
+                    * parent_gtf
+                        .affine()
+                        .inverse()
+                        .transform_vector3(next_tail - head_global_pos);
+                match (from.try_normalize(), to.try_normalize()) {
+                    (Some(from), Some(to)) => {
+                        rotation_arc(from, to, || from.any_orthonormal_vector())
+                    }
+                    _ => Quat::IDENTITY,
+                }
+            } else {
+                let initial_global_matrix = parent_gtf.to_matrix() * state.initial_local_matrix;
+                tail_rotation_or_identity(state.bone_axis, initial_global_matrix, next_tail)
+            };
             tf.rotation = state.initial_local_rotation * delta_rotation;
             *gtf = parent_gtf.mul_transform(*tf);
         }
@@ -150,12 +180,14 @@ fn apply_collision(
     joint_radius: f32,
     head_global_pos: Vec3,
     bone_length: f32,
+    limit: Option<&WorldSpringLimit>,
     transforms: &Query<(&mut Transform, &mut GlobalTransform)>,
 ) {
     for (collider, collider_shape) in collider_entities {
         let Ok((_, collider_gtf)) = transforms.get(collider) else {
             continue;
         };
+        let previous_tail = *next_tail;
         collider_shape.apply_collision(
             next_tail,
             collider_gtf,
@@ -163,6 +195,12 @@ fn apply_collision(
             joint_radius,
             bone_length,
         );
+        if let Some(limit) = limit
+            && *next_tail != previous_tail
+        {
+            *next_tail =
+                head_global_pos + limit.constrain(*next_tail - head_global_pos) * bone_length;
+        }
     }
 }
 

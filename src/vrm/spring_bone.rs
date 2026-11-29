@@ -1,3 +1,4 @@
+pub(crate) mod limit;
 mod update;
 
 use crate::prelude::ColliderShape;
@@ -135,6 +136,7 @@ impl Plugin for VrmSpringBonePlugin {
             .register_type::<SpringColliders>()
             .register_type::<SpringCenterNode>()
             .register_type::<SpringJointProps>()
+            .register_type::<limit::SpringBoneLimit>()
             .add_plugins(SpringBoneUpdatePlugin);
     }
 }

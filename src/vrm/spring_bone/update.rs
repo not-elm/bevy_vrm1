@@ -58,15 +58,16 @@ fn update_spring_bones(
                 .map(|(_, gtf)| *gtf)
                 .unwrap_or_default();
             let parent_global_rotation = parent_gtf.to_scale_rotation_translation().1;
-            let Ok((tf, gtf)) = transforms.get(joint) else {
+            let Ok((tf, _)) = transforms.get(joint) else {
                 continue;
             };
-            let head_global_pos = if limit.is_some() {
-                // An earlier joint in this chain may have just moved the parent.
-                parent_gtf.transform_point(tf.translation)
-            } else {
-                gtf.translation()
-            };
+            // An earlier joint in this chain may have just moved the parent.
+            let head_global_pos = parent_gtf.transform_point(tf.translation);
+            let local_bone = tf.scale * state.bone_axis * state.bone_length;
+            let bone_length = parent_gtf
+                .affine()
+                .transform_vector3(tf.rotation * local_bone)
+                .length();
 
             let current_tail = center_local_to_global(state.current_tail, &center_gtf);
             let prev_tail = center_local_to_global(state.prev_tail, &center_gtf);
@@ -82,14 +83,14 @@ fn update_spring_bones(
                 Some(limit) => limit.constrain(direction),
                 None => direction.normalize(),
             };
-            let mut next_tail = head_global_pos + direction * state.bone_length;
+            let mut next_tail = head_global_pos + direction * bone_length;
 
             apply_collision(
                 &mut next_tail,
                 spring_root.colliders.iter().copied(),
                 props.hit_radius,
                 head_global_pos,
-                state.bone_length,
+                bone_length,
                 limit.as_ref(),
                 &transforms,
             );

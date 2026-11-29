@@ -1085,10 +1085,16 @@ mod tests {
         time.advance_by(Duration::from_secs(1));
         world.insert_resource(time);
         let root = world.spawn(Transform::IDENTITY).id();
-        let head = world.spawn((Transform::IDENTITY, ChildOf(root))).id();
+        let head = world
+            .spawn((
+                Transform::from_scale(Vec3::splat(0.25)),
+                GlobalTransform::from_scale(Vec3::splat(0.25)),
+                ChildOf(root),
+            ))
+            .id();
         let tail = world
             .spawn((
-                Transform::from_translation(Vec3::Y),
+                Transform::from_translation(Vec3::Y * 4.0),
                 GlobalTransform::from_translation(Vec3::Y),
                 ChildOf(head),
             ))
@@ -1121,7 +1127,7 @@ mod tests {
                 .get::<Transform>(tail)
                 .expect("tail transform")
                 .translation,
-            Vec3::Y
+            Vec3::Y * 4.0
         );
         success!()
     }

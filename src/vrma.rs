@@ -1,5 +1,5 @@
 pub(crate) mod animation;
-mod gltf;
+pub(crate) mod gltf;
 mod initialize;
 mod loader;
 
@@ -71,7 +71,7 @@ impl Plugin for VrmaPlugin {
 /// - [`BoneRestGlobalTransform`](crate::prelude::RestGlobalTransform)
 /// - [`WorldAssetRoot`](bevy::world_serialization::WorldAssetRoot)
 /// - [`VrmaAnimationPlayers`](crate::prelude::VrmaAnimationPlayers)
-/// - Components hold the entity of each bone, refer to [here](crate::vrm::humanoid_bone) for more details.
+/// - Components that hold the entity of each humanoid bone the file defines (none when the file omits `humanoid`); refer to [here](crate::vrm::humanoid_bone) for more details.
 #[derive(Debug, Component, Reflect)]
 #[reflect(Component)]
 pub struct VrmaHandle(pub Handle<VrmaAsset>);

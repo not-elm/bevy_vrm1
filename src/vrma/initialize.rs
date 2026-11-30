@@ -47,10 +47,10 @@ fn on_vrm_initialized(
 
 fn spawn_vrma(
     mut commands: Commands,
-    vrma_assets: Res<Assets<VrmaAsset>>,
-    node_assets: Res<Assets<GltfNode>>,
     mut clip_assets: ResMut<Assets<AnimationClip>>,
     mut scene_assets: ResMut<Assets<WorldAsset>>,
+    vrma_assets: Res<Assets<VrmaAsset>>,
+    node_assets: Res<Assets<GltfNode>>,
     type_registry: Res<AppTypeRegistry>,
     vrma_handles: Query<(Entity, &VrmaHandle, &ChildOf)>,
     vrms: Query<Has<Initialized>>,
@@ -77,8 +77,8 @@ fn spawn_vrma(
             vrm_error!("[VRMA] Not found vrma scene in {name}");
             continue;
         };
-        // Clone the Scene asset per-VRMA instance to prevent SceneSpawner
-        // from grouping instances by shared AssetId and respawning them together.
+        // NOTE: The Scene asset is cloned per VRMA instance; a shared AssetId
+        // makes SceneSpawner group the instances and respawn them together.
         let Some(source_scene) = scene_assets.get(scene_handle) else {
             vrm_error!("[VRMA] Not found scene data for {name}");
             continue;
@@ -117,23 +117,10 @@ fn spawn_vrma(
             VrmaDuration(obtain_vrma_duration(&clip_assets, &vrma.gltf.animations)),
             VrmaPath(vrma_path),
             VrmaExpressionRegistry::new(&extensions, &node_assets, &vrma.gltf.nodes),
-            humanoid_registry_from_extensions(&extensions, &node_assets, &vrma.gltf.nodes),
+            HumanoidBoneRegistry::from_extensions(&extensions, &node_assets, &vrma.gltf.nodes),
             VrmaPlaybackState::default(),
         ));
     }
-}
-
-/// An omitted `humanoid` is valid VRMA: keep the rig loadable and leave its
-/// bone registry empty so no humanoid curves are retargeted.
-fn humanoid_registry_from_extensions(
-    extensions: &VrmaExtensions,
-    node_assets: &Assets<GltfNode>,
-    nodes: &[Handle<GltfNode>],
-) -> HumanoidBoneRegistry {
-    let Some(humanoid) = extensions.vrmc_vrm_animation.humanoid.as_ref() else {
-        return HumanoidBoneRegistry::default();
-    };
-    HumanoidBoneRegistry::new(&humanoid.human_bones, node_assets, nodes)
 }
 
 /// Captures the source rig's rest pose, puts the bone markers and holders on
@@ -215,6 +202,8 @@ fn trigger_loaded(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::success;
+    use crate::tests::TestResult;
 
     #[derive(Resource, Default)]
     struct GraphRequests(Vec<Entity>);
@@ -231,17 +220,44 @@ mod tests {
         assert_eq!(obtain_vrma_duration(&clips, &[handle]), Duration::MAX);
     }
 
+    /// Asserts that a VRMA without a humanoid gets an empty bone registry
+    /// rather than failing to load.
+    ///
+    /// Case: an app loads an expression-only `.vrma` whose extension omits
+    /// `humanoid`.
     #[test]
-    fn a_vrma_without_humanoid_keeps_an_empty_bone_registry() -> crate::tests::TestResult {
-        use crate::success;
-
+    fn a_vrma_without_humanoid_keeps_an_empty_bone_registry() -> TestResult {
         let extensions: VrmaExtensions = serde_json::from_value(serde_json::json!({
             "VRMC_vrm_animation": { "specVersion": "1.0" }
         }))?;
         let node_assets = Assets::<GltfNode>::default();
-        let registry = humanoid_registry_from_extensions(&extensions, &node_assets, &[]);
+        let registry = HumanoidBoneRegistry::from_extensions(&extensions, &node_assets, &[]);
         assert!(registry.is_empty());
         success!()
+    }
+
+    /// Asserts that a VRMA with an empty bone registry is initialized on the
+    /// first frame instead of waiting for bones that never spawn.
+    ///
+    /// Case: an app plays an expression-only `.vrma` that defines no humanoid
+    /// bones on an initialized VRM.
+    #[test]
+    fn a_vrma_without_humanoid_bones_is_initialized_at_once() {
+        let mut app = App::new();
+        app.add_systems(Update, request_initialize_vrma);
+        let vrma = app
+            .world_mut()
+            .spawn((
+                Vrma,
+                HumanoidBoneRegistry::default(),
+                Transform::default(),
+                GlobalTransform::default(),
+            ))
+            .id();
+
+        app.update();
+        assert!(app.world().get::<Initialized>(vrma).is_some());
+        assert!(app.world().get::<RestWorldTransform>(vrma).is_some());
     }
 
     #[test]

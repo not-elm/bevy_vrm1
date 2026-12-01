@@ -170,6 +170,7 @@ fn apply_collision(
 mod tests {
     use super::*;
     use crate::tests::test_app;
+    use crate::vrm::gltf::extensions::vrmc_spring_bone::{Capsule, Sphere};
     use crate::vrm::spring_bone::{SpringCenterNode, SpringColliders, SpringJoints};
 
     /// The load-time rest pose knows nothing about where the application put the
@@ -291,5 +292,208 @@ mod tests {
             tail_rotation_or_identity(Vec3::Y, Mat4::IDENTITY, Vec3::ZERO),
             Quat::IDENTITY
         );
+    }
+
+    const STRAND_HEAD: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+
+    const STRAND_BONE_LENGTH: f32 = 0.1;
+
+    /// A one-joint strand whose head sits at [`STRAND_HEAD`] and whose tail
+    /// hangs [`STRAND_BONE_LENGTH`] straight down. Its joint has full drag, no
+    /// stiffness and no gravity, so the tail moves only when a collider pushes it.
+    ///
+    /// Transforms are not propagated, so each collider keeps the world position
+    /// it is spawned or moved to.
+    struct Strand {
+        app: App,
+        head: Entity,
+        colliders: Vec<Entity>,
+    }
+
+    impl Strand {
+        fn spawn(colliders: &[(Vec3, ColliderShape)]) -> Self {
+            let mut app = test_app();
+            app.add_plugins(SpringBoneUpdatePlugin);
+            let world = app.world_mut();
+            let root = world
+                .spawn((Transform::default(), GlobalTransform::default()))
+                .id();
+            let head = world
+                .spawn((
+                    Transform::from_translation(STRAND_HEAD),
+                    GlobalTransform::from_translation(STRAND_HEAD),
+                    ChildOf(root),
+                ))
+                .id();
+            let tail = world
+                .spawn((
+                    Transform::from_xyz(0.0, -STRAND_BONE_LENGTH, 0.0),
+                    GlobalTransform::from_translation(STRAND_HEAD - Vec3::Y * STRAND_BONE_LENGTH),
+                    ChildOf(head),
+                ))
+                .id();
+            let props = SpringJointProps {
+                drag_force: 1.0,
+                gravity_dir: Vec3::NEG_Y,
+                gravity_power: 0.0,
+                hit_radius: 0.0,
+                stiffness: 0.0,
+            };
+            let colliders: Vec<(Entity, ColliderShape)> = colliders
+                .iter()
+                .map(|&(translation, shape)| {
+                    let collider = world
+                        .spawn((
+                            Transform::from_translation(translation),
+                            GlobalTransform::from_translation(translation),
+                            shape,
+                        ))
+                        .id();
+                    (collider, shape)
+                })
+                .collect();
+            world.entity_mut(head).insert((
+                props,
+                SpringJointState::from_rest(
+                    Vec3::NEG_Y,
+                    STRAND_BONE_LENGTH,
+                    Transform::from_translation(STRAND_HEAD),
+                ),
+                SpringRoot {
+                    joints: SpringJoints(vec![head, tail]),
+                    colliders: SpringColliders(colliders.clone()),
+                    center_node: SpringCenterNode(None),
+                },
+            ));
+            world.entity_mut(tail).insert(props);
+            Self {
+                app,
+                head,
+                colliders: colliders.into_iter().map(|(entity, _)| entity).collect(),
+            }
+        }
+
+        fn move_collider(
+            &mut self,
+            index: usize,
+            translation: Vec3,
+        ) {
+            self.app
+                .world_mut()
+                .entity_mut(self.colliders[index])
+                .insert((
+                    Transform::from_translation(translation),
+                    GlobalTransform::from_translation(translation),
+                ));
+        }
+
+        fn tail(&self) -> Vec3 {
+            self.app
+                .world()
+                .get::<SpringJointState>(self.head)
+                .expect("the head joint carries its spring state")
+                .current_tail
+        }
+
+        fn assert_tail_keeps_the_bone_length(&self) {
+            let tail = self.tail();
+            assert!(tail.is_finite(), "tail: {tail:?}");
+            assert!(
+                (tail.distance(STRAND_HEAD) - STRAND_BONE_LENGTH).abs() < 1e-5,
+                "tail {tail:?} is {} from the head",
+                tail.distance(STRAND_HEAD)
+            );
+        }
+    }
+
+    fn z_axis_capsule() -> ColliderShape {
+        ColliderShape::Capsule(Capsule {
+            offset: [0.0, 0.0, -0.05],
+            radius: 0.05,
+            tail: [0.0, 0.0, 0.05],
+        })
+    }
+
+    /// Asserts that a capsule collider leaves a strand alone while it is far
+    /// away, and pushes the tail out of itself once its node moves into the
+    /// strand's path.
+    ///
+    /// Case: an animated arm carries its capsule collider from a distance into
+    /// a hanging hair strand.
+    #[test]
+    fn a_strand_is_pushed_out_of_a_capsule_collider_moved_into_its_path() {
+        let capsule_center = Vec3::new(0.03, 0.9, 0.0);
+        let mut strand = Strand::spawn(&[(Vec3::new(1.0, 0.9, 0.0), z_axis_capsule())]);
+
+        strand.app.update();
+        strand.app.update();
+        assert!(
+            strand
+                .tail()
+                .abs_diff_eq(STRAND_HEAD - Vec3::Y * STRAND_BONE_LENGTH, 1e-6),
+            "a distant capsule moved the tail to {:?}",
+            strand.tail()
+        );
+
+        strand.move_collider(0, capsule_center);
+        strand.app.update();
+
+        let tail = strand.tail();
+        strand.assert_tail_keeps_the_bone_length();
+        assert!(tail.x < 0.0, "tail: {tail:?}");
+        assert!(
+            (tail - capsule_center).truncate().length() > 0.9 * 0.05,
+            "the tail {tail:?} is still inside the capsule"
+        );
+    }
+
+    /// Asserts that every collider of a strand pushes its tail, not only the
+    /// first one in the list.
+    ///
+    /// Case: a strand's collider group holds one capsule on each thigh, and only
+    /// the second capsule reaches the strand.
+    #[test]
+    fn every_collider_of_a_strand_pushes_its_tail() {
+        let capsule_center = Vec3::new(0.03, 0.9, 0.0);
+        let mut strand = Strand::spawn(&[
+            (Vec3::new(1.0, 0.9, 0.0), z_axis_capsule()),
+            (capsule_center, z_axis_capsule()),
+        ]);
+
+        strand.app.update();
+
+        let tail = strand.tail();
+        strand.assert_tail_keeps_the_bone_length();
+        assert!(
+            (tail - capsule_center).truncate().length() > 0.9 * 0.05,
+            "the tail {tail:?} is still inside the second capsule"
+        );
+    }
+
+    /// Asserts that a strand stays finite and keeps its bone length on the
+    /// frames after a collider pushes its tail onto the head.
+    ///
+    /// Case: a sphere collider's surface passes exactly through a joint that has
+    /// no inertia, stiffness or gravity to move its tail on the next frame.
+    #[test]
+    fn a_strand_stays_finite_after_a_collider_pushes_its_tail_onto_the_head() {
+        let sphere = ColliderShape::Sphere(Sphere {
+            offset: [0.0; 3],
+            radius: 0.2,
+        });
+        let mut strand = Strand::spawn(&[(Vec3::new(0.0, 0.8, 0.0), sphere)]);
+
+        for _ in 0..3 {
+            strand.app.update();
+        }
+
+        strand.assert_tail_keeps_the_bone_length();
+        let rotation = strand
+            .app
+            .world()
+            .get::<Transform>(strand.head)
+            .expect("the head joint keeps its transform")
+            .rotation;
+        assert!(rotation.is_finite(), "rotation: {rotation:?}");
     }
 }

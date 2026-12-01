@@ -1,6 +1,10 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+pub use crate::vrm::spring_bone::limit::{
+    AngleLimit, SphericalLimit, SpringBoneLimit, SpringBoneLimitExtension, SpringJointExtensions,
+};
+
 #[derive(Serialize, Deserialize)]
 pub struct VRMCSpringBone {
     /// Represents the specification version of the `VRMC_springBone` extension.
@@ -89,6 +93,8 @@ pub struct SpringJoint {
     pub hit_radius: Option<f32>,
     #[serde(default = "default_stiffness")]
     pub stiffness: Option<f32>,
+    #[serde(default, skip_serializing_if = "SpringJointExtensions::is_empty")]
+    pub extensions: SpringJointExtensions,
 }
 
 fn default_drag_force() -> Option<f32> {

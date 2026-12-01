@@ -1,3 +1,4 @@
+use crate::prelude::SpringBoneLimit;
 use crate::vrm::body_tracking::{BodyTracking, SmoothedGaze};
 use crate::vrm::components::{PendingNodeConstraint, VrmHeadOnly, VrmNodeConstraint, VrmNodeIndex};
 use crate::vrm::instance::{
@@ -255,6 +256,7 @@ fn strip_raw_root(
                 SpringRoot,
                 SpringJointProps,
                 SpringJointState,
+                SpringBoneLimit,
                 VrmHeadOnly,
                 VrmAnimationGraphState,
             ),
@@ -280,6 +282,7 @@ fn despawn_children(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::AngleLimit;
     use crate::success;
     use crate::tests::{TestResult, rotation, rotation_is, run_constraints, set_rotation};
     use crate::vrm::components::{ConstraintExecutionOrder, VrmConstraintKind};
@@ -451,6 +454,10 @@ mod tests {
             },
             SpringJointProps::default(),
             SpringJointState::default(),
+            SpringBoneLimit::Cone(AngleLimit {
+                angle: 0.1,
+                rotation: None,
+            }),
             VrmHeadOnly,
         ));
         app.world_mut().entity_mut(root).insert(SpringRoot {
@@ -495,6 +502,7 @@ mod tests {
             SpringRoot,
             SpringJointProps,
             SpringJointState,
+            SpringBoneLimit,
             VrmHeadOnly,
             LookAtProperties,
             RestTransform,

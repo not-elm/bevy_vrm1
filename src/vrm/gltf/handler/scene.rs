@@ -250,7 +250,8 @@ fn build_spring_chains(
                 break;
             };
             let tail_in_head = tail_rest_global.0.reparented_to(&head_rest_global.0);
-            world.entity_mut(head).insert((
+            let mut head = world.entity_mut(head);
+            head.insert((
                 props[pair],
                 SpringJointState::from_rest(
                     tail_in_head.translation.normalize_or_zero(),
@@ -258,6 +259,13 @@ fn build_spring_chains(
                     head_rest_local.0,
                 ),
             ));
+            if let Some(extension) = spring
+                .joints
+                .get(pair)
+                .and_then(|joint| joint.extensions.spring_bone_limit)
+            {
+                head.insert(extension.limit);
+            }
         }
         if let (Some(&last), Some(&last_props)) = (joints.last(), props.last()) {
             world.entity_mut(last).insert(last_props);
@@ -1035,6 +1043,91 @@ mod tests {
                 .get::<SpringRoot>(head)
                 .map(|root| root.colliders.0.clone()),
             Some(vec![(collider, shape)])
+        );
+        success!()
+    }
+
+    /// A terminal joint is a tail only. A simulated joint is projected before
+    /// collision and again before each subsequent collider reads the tail.
+    #[test]
+    fn spring_joint_limits_apply_between_colliders() -> TestResult {
+        use crate::prelude::SpringBoneLimit;
+        use crate::vrm::spring_bone::VrmSpringBonePlugin;
+        use serde_json::json;
+        use std::time::Duration;
+
+        let first = Vec3::new(0.0, 1.0, 0.3).normalize();
+        let second = (first - Vec3::Z * 0.15).normalize();
+        let extension = json!({"VRMC_springBone_limit": {
+            "specVersion": "1.0",
+            "limit": {"hinge": {"angle": std::f32::consts::PI}},
+        }});
+        let spring_bone = serde_json::from_value(json!({
+            "specVersion": "1.0",
+            "springs": [{
+                "joints": [
+                    {"node": 0, "extensions": extension, "stiffness": 0.0,
+                     "gravityDir": [1, -1, 0], "gravityPower": 1.0},
+                    {"node": 1, "extensions": extension},
+                ],
+                "colliderGroups": [0],
+            }],
+            "colliderGroups": [{"colliders": [0, 1]}],
+            "colliders": [
+                {"node": 2, "shape": {"sphere": {"offset": [0.2, 1.0, -0.2], "radius": 0.5_f32.sqrt()}}},
+                {"node": 3, "shape": {"sphere": {"offset": (first + Vec3::Z * 0.05).to_array(), "radius": 0.2}}},
+            ],
+        }))?;
+        let mut app = App::new();
+        app.add_plugins(VrmSpringBonePlugin);
+        let world = app.world_mut();
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs(1));
+        world.insert_resource(time);
+        let root = world.spawn(Transform::IDENTITY).id();
+        let head = world
+            .spawn((
+                Transform::from_scale(Vec3::splat(0.25)),
+                GlobalTransform::from_scale(Vec3::splat(0.25)),
+                ChildOf(root),
+            ))
+            .id();
+        let tail = world
+            .spawn((
+                Transform::from_translation(Vec3::Y * 4.0),
+                GlobalTransform::from_translation(Vec3::Y),
+                ChildOf(head),
+            ))
+            .id();
+        let a = world.spawn(Transform::IDENTITY).id();
+        let b = world.spawn(Transform::IDENTITY).id();
+        let state = VrmLoadState {
+            node_entities: [(0, head), (1, tail), (2, a), (3, b)].into_iter().collect(),
+            spring_bone: Some(std::sync::Arc::new(spring_bone)),
+            ..Default::default()
+        };
+        insert_rest_transforms(world, root);
+        build_spring_chains(&state, world);
+        assert!(matches!(
+            world.get::<SpringBoneLimit>(head),
+            Some(SpringBoneLimit::Hinge(_))
+        ));
+        assert!(world.get::<SpringBoneLimit>(tail).is_none());
+
+        app.update();
+
+        let world = app.world();
+        let rotation = world
+            .get::<Transform>(head)
+            .expect("head transform")
+            .rotation;
+        assert!((rotation * Vec3::Y).abs_diff_eq(second, 1e-5));
+        assert_eq!(
+            world
+                .get::<Transform>(tail)
+                .expect("tail transform")
+                .translation,
+            Vec3::Y * 4.0
         );
         success!()
     }

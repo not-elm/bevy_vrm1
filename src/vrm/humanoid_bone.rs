@@ -13,6 +13,7 @@ use crate::prelude::*;
 use crate::vrm::VrmBone;
 use crate::vrm::gltf::extensions::VrmNode;
 use crate::vrm::humanoid_bone::bones::BonesPlugin;
+use crate::vrma::gltf::extensions::VrmaExtensions;
 use bevy::app::{App, Plugin};
 use bevy::asset::{Assets, Handle};
 use bevy::gltf::GltfNode;
@@ -42,6 +43,22 @@ impl HumanoidBoneRegistry {
                 })
                 .collect(),
         )
+    }
+
+    /// Builds the registry of a `.vrma` source rig from its
+    /// `VRMC_vrm_animation` extension.
+    ///
+    /// The registry is empty when the file omits `humanoid`, so no bone of
+    /// that VRMA is retargeted.
+    pub fn from_extensions(
+        extensions: &VrmaExtensions,
+        node_assets: &Assets<GltfNode>,
+        nodes: &[Handle<GltfNode>],
+    ) -> Self {
+        let Some(humanoid) = extensions.vrmc_vrm_animation.humanoid.as_ref() else {
+            return Self::default();
+        };
+        Self::new(&humanoid.human_bones, node_assets, nodes)
     }
 }
 
